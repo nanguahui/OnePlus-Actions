@@ -153,14 +153,12 @@ jobs:
         run: |
           set -e
           cd kernel_workspace
-          echo "⬇️ 下载预生成的 defconfig..."
-          # defconfig 从仓库取（需先提交到仓库）
-          if [ -f "$GITHUB_WORKSPACE/config/defconfig-pje110-nova" ]; then
-            cp -f "$GITHUB_WORKSPACE/config/defconfig-pje110-nova" ./
-            echo "✅ 从仓库取到 defconfig"
+          echo "⬇️ 从仓库取预生成的 defconfig..."
+          if [ -f "$GITHUB_WORKSPACE/local/defconfig-pje110-nova" ]; then
+            cp -f "$GITHUB_WORKSPACE/local/defconfig-pje110-nova" ./
+            echo "✅ 从 local/ 取到 defconfig"
           else
-            echo "❌ 仓库里没有 config/defconfig-pje110-nova"
-            echo "需要先把 E:\PJE110\kernel-build\defconfig-pje110-nova 提交到仓库 config/ 目录"
+            echo "❌ 仓库里没有 local/defconfig-pje110-nova"
             exit 1
           fi
           ls -lh defconfig-pje110-nova
@@ -179,11 +177,11 @@ jobs:
           else
             echo "⚠️ SUSFS 补丁有冲突，尝试修复 mm/memory.c..."
             # 5.15.197 比 5.15.180 多了 swap_slots.h，需要调整上下文
-            if [ -f "$GITHUB_WORKSPACE/config/susfs-5.15.197-fixed.patch" ]; then
+            if [ -f "$GITHUB_WORKSPACE/security_patch/susfs-5.15.197-fixed.patch" ]; then
               git checkout -- . 2>/dev/null || true
               cp -f ../../susfs4ksu/kernel_patches/fs/* ./fs/
               cp -f ../../susfs4ksu/kernel_patches/include/linux/* ./include/linux/
-              patch -p1 -F 3 --no-backup-if-mismatch < "$GITHUB_WORKSPACE/config/susfs-5.15.197-fixed.patch"
+              patch -p1 -F 3 --no-backup-if-mismatch < "$GITHUB_WORKSPACE/security_patch/susfs-5.15.197-fixed.patch"
               echo "✅ 用修复版补丁成功"
             else
               echo "❌ 无修复版补丁，SUSFS 应用失败"
