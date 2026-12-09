@@ -1,0 +1,262 @@
+name: Build PJE110 Nova KPM BBG SUSFS
+
+# 一加 Ace 3 (PJE110) / 国际版 12R 源码基线 5.15.197
+# 集成: SukiSU Nova + KPM + 官方 SUSFS + BBG 防格机 + 网络增强
+# defconfig 基于手机实际 config (含 OPLUS 私有 24 项)
+
+on:
+  workflow_dispatch:
+    inputs:
+      CPU:
+        description: "CPU分支"
+        required: true
+        type: choice
+        options:
+          - 'sm8550'
+          - 'sm8550_b'
+        default: 'sm8550'
+      FEIL:
+        description: "手机型号"
+        required: true
+        type: choice
+        options:
+          - 'oneplus_12r_b'
+          - 'oneplus_ace3_b'
+        default: 'oneplus_12r_b'
+      ANDROID_VERSION:
+        description: "内核安卓KMI版本"
+        required: true
+        type: choice
+        options:
+          - 'android13'
+        default: 'android13'
+      KERNEL_VERSION:
+        description: "内核版本"
+        required: true
+        type: choice
+        options:
+          - '5.15'
+        default: '5.15'
+      BBG_BLOCK:
+        description: "BBG 保护 boot/recovery (开=系统内不能刷内核)"
+        required: true
+        type: choice
+        options:
+          - 'On'
+          - 'Off'
+        default: 'On'
+      BUILD_NOCACHE:
+        description: "禁用缓存"
+        required: true
+        type: choice
+        options:
+          - 'false'
+          - 'true'
+        default: 'false'
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  build:
+    name: PJE110 Nova KPM BBG SUSFS
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      CCACHE_IS_KERNEL_COMPILING: "true"
+      CCACHE_COMPILERCHECK: "%compiler% -dumpmachine; %compiler% -dumpversion"
+      CCACHE_NOHASHDIR: "true"
+      CCACHE_HARDLINK: "true"
+      CCACHE_MAXSIZE: 8G
+
+    steps:
+      - name: "📥 Checkout | 检出仓库"
+        uses: actions/checkout@v4
+
+      - name: "💾 准备 ccache | Setup ccache"
+        run: |
+          echo "CCACHE_DIR=$HOME/.ccache_pje110_nova" >> $GITHUB_ENV
+          mkdir -p "$HOME/.ccache_pje110_nova"
+
+      - name: "💾 Restore ccache | 恢复缓存"
+        if: ${{ github.event.inputs.BUILD_NOCACHE == 'false' }}
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ runner.os }}-pje110-nova-${{ github.ref_name }}-v1
+          restore-keys: |
+            ccache-${{ runner.os }}-pje110-nova-
+
+      - name: "🔧 安装依赖 | Install deps"
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            build-essential bc bison flex libssl-dev libelf-dev \
+            libncurses-dev python3-pip dwarves device-tree-compiler \
+            ccache zip unzip cpio kmod zstd lz4 libxml2-utils \
+            git curl rsync wget
+
+      - name: "📦 同步源码 | repo sync"
+        run: |
+          set -e
+          mkdir -p kernel_workspace && cd kernel_workspace
+          echo "⬇️ repo init (国际版 12R = 5.15.197)..."
+          repo init -u https://github.com/Xiaomichael/kernel_manifest.git \
+            -b refs/heads/oneplus/${{ github.event.inputs.CPU }} \
+            -m ${{ github.event.inputs.FEIL }}.xml --depth=1 --no-clone-bundle --no-tags
+          echo "⬇️ repo sync..."
+          repo sync -c -j$(nproc --all) --no-tags --force-sync --no-clone-bundle
+          echo "✅ 源码同步完成"
+          echo "--- 版本确认 ---"
+          grep -E '^VERSION|^PATCHLEVEL|^SUBLEVEL' kernel_platform/common/Makefile
+          df -h / | tail -1
+
+      - name: "⚡ Setup SukiSU Nova | 配置 SukiSU Nova"
+        run: |
+          set -e
+          cd kernel_workspace/kernel_platform
+          echo "🛠️ 设置 SukiSU Nova (main 分支)..."
+          # Nova 的 setup.sh 从 shirkneko 私有 git 拉源码
+          curl -LSs "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/main/kernel/setup.sh" | bash
+          echo "--- Nova 版本 ---"
+          cd KernelSU
+          git log -1 --format='%h %ad %s' --date=short | cut -c1-100
+          cd ..
+          echo "✅ SukiSU Nova 配置完成"
+
+      - name: "🛡️ Setup Baseband-guard | 配置 BBG"
+        run: |
+          set -e
+          cd kernel_workspace/kernel_platform/common
+          echo "🛠️ 设置 BBG..."
+          curl -sSL https://github.com/vc-teahouse/Baseband-guard/raw/main/setup.sh -o bbg_setup.sh
+          bash bbg_setup.sh
+          rm -f bbg_setup.sh
+          echo "--- BBG 集成确认 ---"
+          grep -c baseband-guard security/Makefile
+          grep -c 'baseband-guard' security/Kconfig
+          echo "✅ BBG 配置完成"
+
+      - name: "📥 下载 SUSFS 官方 | Fetch SUSFS"
+        run: |
+          set -e
+          cd kernel_workspace
+          echo "⬇️ 克隆官方 susfs4ksu (gki-android13-5.15)..."
+          git clone --depth=1 -b gki-android13-5.15 \
+            https://gitlab.com/simonpunk/susfs4ksu.git susfs4ksu
+          echo "--- SUSFS 版本 ---"
+          git -C susfs4ksu log -1 --format='%h %ad %s' --date=short | cut -c1-100
+          ls -1 susfs4ksu/kernel_patches/
+
+      - name: "📥 下载 defconfig | Fetch defconfig"
+        run: |
+          set -e
+          cd kernel_workspace
+          echo "⬇️ 下载预生成的 defconfig..."
+          # defconfig 从仓库取（需先提交到仓库）
+          if [ -f "$GITHUB_WORKSPACE/config/defconfig-pje110-nova" ]; then
+            cp -f "$GITHUB_WORKSPACE/config/defconfig-pje110-nova" ./
+            echo "✅ 从仓库取到 defconfig"
+          else
+            echo "❌ 仓库里没有 config/defconfig-pje110-nova"
+            echo "需要先把 E:\PJE110\kernel-build\defconfig-pje110-nova 提交到仓库 config/ 目录"
+            exit 1
+          fi
+          ls -lh defconfig-pje110-nova
+
+      - name: "🔧 应用 SUSFS 补丁 | Apply SUSFS"
+        run: |
+          set -e
+          cd kernel_workspace/kernel_platform/common
+          PATCH=../../susfs4ksu/kernel_patches/50_add_susfs_in_gki-android13-5.15.patch
+          echo "📦 复制 SUSFS 源文件..."
+          cp -f ../../susfs4ksu/kernel_patches/fs/* ./fs/
+          cp -f ../../susfs4ksu/kernel_patches/include/linux/* ./include/linux/
+          echo "📦 打 SUSFS 补丁..."
+          if patch -p1 -F 3 --no-backup-if-mismatch < "$PATCH"; then
+            echo "✅ SUSFS 补丁干净应用"
+          else
+            echo "⚠️ SUSFS 补丁有冲突，尝试修复 mm/memory.c..."
+            # 5.15.197 比 5.15.180 多了 swap_slots.h，需要调整上下文
+            if [ -f "$GITHUB_WORKSPACE/config/susfs-5.15.197-fixed.patch" ]; then
+              git checkout -- . 2>/dev/null || true
+              cp -f ../../susfs4ksu/kernel_patches/fs/* ./fs/
+              cp -f ../../susfs4ksu/kernel_patches/include/linux/* ./include/linux/
+              patch -p1 -F 3 --no-backup-if-mismatch < "$GITHUB_WORKSPACE/config/susfs-5.15.197-fixed.patch"
+              echo "✅ 用修复版补丁成功"
+            else
+              echo "❌ 无修复版补丁，SUSFS 应用失败"
+              exit 1
+            fi
+          fi
+
+      - name: "⚙️ 部署 defconfig | Deploy defconfig"
+        run: |
+          set -e
+          cd kernel_workspace/kernel_platform/common
+          echo "📝 备份原 gki_defconfig..."
+          cp -f arch/arm64/configs/gki_defconfig arch/arm64/configs/gki_defconfig.orig
+          echo "📝 部署手机 config 基线..."
+          cp -f ../../defconfig-pje110-nova arch/arm64/configs/gki_defconfig
+          echo "--- 关键项确认 ---"
+          for k in CONFIG_KSU CONFIG_KPM CONFIG_KSU_SUSFS CONFIG_BBG CONFIG_TCP_CONG_BBR CONFIG_LSM; do
+            grep -E "^$k=" arch/arm64/configs/gki_defconfig || echo "MISS $k"
+          done
+          echo "--- 调试项确认 ---"
+          for k in CONFIG_KASAN CONFIG_KASAN_VMALLOC CONFIG_SLUB_DEBUG CONFIG_DEBUG_FS_ALLOW_ALL; do
+            grep -E "^# $k is not set" arch/arm64/configs/gki_defconfig || echo "WARN $k 未关闭"
+          done
+          echo "--- OPLUS 私有项数 ---"
+          grep -c OPLUS arch/arm64/configs/gki_defconfig
+          echo "✅ defconfig 部署完成"
+
+      - name: "🔨 编译内核 | Build kernel"
+        run: |
+          set -e
+          cd kernel_workspace/kernel_platform
+          export PATH="$PWD/prebuilts/clang/host/linux-x86/bin:$PATH"
+          export PATH="$PWD/prebuilts/kernel-build-tools/linux-x86/bin:$PATH"
+          echo "🔨 开始编译..."
+          echo "--- 工具链 ---"
+          clang --version | head -1
+          nproc --all
+          cd common
+          make -j$(nproc --all) \
+            LLVM=1 LLVM_IAS=1 \
+            ARCH=arm64 \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CC="ccache clang" \
+            LD=ld.lld HOSTLD=ld.lld \
+            PAHOLE=../prebuilts/kernel-build-tools/linux-x86/bin/pahole \
+            O=out \
+            KCFLAGS+=-O2 \
+            gki_defconfig all 2>&1 | tail -80
+          echo "✅ 编译完成"
+
+      - name: "📦 打包产物 | Package"
+        run: |
+          set -e
+          cd kernel_workspace/kernel_platform/common/out
+          echo "--- 产物 ---"
+          ls -lh Image* 2>/dev/null || echo "无 Image"
+          ls -lh vmlinux 2>/dev/null || echo "无 vmlinux"
+          echo "--- 打包 boot.img ---"
+          cd ..
+          if [ -f "common/out/arch/arm64/boot/Image" ]; then
+            cp -f common/out/arch/arm64/boot/Image ./Image
+          elif [ -f "common/out/arch/arm64/boot/Image.gz" ]; then
+            cp -f common/out/arch/arm64/boot/Image.gz ./Image.gz
+          fi
+          ls -lh Image* 2>/dev/null || true
+
+      - name: "📤 上传产物 | Upload"
+        uses: actions/upload-artifact@v4
+        with:
+          name: PJE110-Nova-KPM-BBG-SUSFS-${{ github.run_number }}
+          path: |
+            kernel_workspace/kernel_platform/common/out/arch/arm64/boot/Image*
+            kernel_workspace/kernel_platform/common/out/vmlinux
+            kernel_workspace/kernel_platform/common/out/.config
+          retention-days: 7
+          if-no-files-found: warn
