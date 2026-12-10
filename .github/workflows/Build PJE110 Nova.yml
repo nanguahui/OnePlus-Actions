@@ -222,13 +222,44 @@ jobs:
       - name: "🔨 编译内核 | Build kernel"
         run: |
           set -e
+          set -o pipefail
           cd kernel_workspace/kernel_platform
-          export PATH="$PWD/prebuilts/clang/host/linux-x86/bin:$PATH"
-          export PATH="$PWD/prebuilts/kernel-build-tools/linux-x86/bin:$PATH"
+
+          echo "🔍 探测 clang 目录..."
+          CLANG_BASE="$PWD/prebuilts/clang/host/linux-x86"
+          if [ ! -d "$CLANG_BASE" ]; then
+            echo "❌ 找不到 $CLANG_BASE"
+            ls -1 prebuilts/ 2>/dev/null || true
+            exit 1
+          fi
+          echo "--- clang 候选目录 ---"
+          ls -1 "$CLANG_BASE"
+          CLANG_DIR=$(ls -1d "$CLANG_BASE"/clang-r*/ 2>/dev/null | head -1)
+          if [ -z "$CLANG_DIR" ]; then
+            echo "❌ 没有 clang-r* 子目录"
+            exit 1
+          fi
+          echo "✅ 选用: $CLANG_DIR"
+          export PATH="${CLANG_DIR}bin:$PATH"
+          export PATH="/usr/lib/ccache:$PATH"
+
+          BUILD_TOOLS="$PWD/prebuilts/kernel-build-tools/linux-x86/bin"
+          if [ -d "$BUILD_TOOLS" ]; then
+            export PATH="$BUILD_TOOLS:$PATH"
+            echo "✅ build-tools: $BUILD_TOOLS"
+          else
+            echo "⚠️ 无 kernel-build-tools，用系统 pahole"
+          fi
+
+          echo ""
           echo "🔨 开始编译..."
-          echo "--- 工具链 ---"
+          echo "--- 工具链确认 ---"
+          which clang
           clang --version | head -1
+          which ld.lld
+          which pahole || echo "pahole 不在 PATH"
           nproc --all
+
           cd common
           make -j$(nproc --all) \
             LLVM=1 LLVM_IAS=1 \
@@ -236,35 +267,52 @@ jobs:
             CROSS_COMPILE=aarch64-linux-gnu- \
             CC="ccache clang" \
             LD=ld.lld HOSTLD=ld.lld \
-            PAHOLE=../prebuilts/kernel-build-tools/linux-x86/bin/pahole \
+            PAHOLE=pahole \
             O=out \
-            KCFLAGS+=-O2 \
-            gki_defconfig all 2>&1 | tail -80
+            KCFLAGS="-Wno-error=unused-function" \
+            gki_defconfig all 2>&1 | tail -100
+
+          echo ""
+          echo "--- 产物确认 ---"
+          ls -lh out/arch/arm64/boot/Image* 2>/dev/null || { echo "❌ 无 Image，编译失败"; exit 1; }
+          ls -lh out/vmlinux 2>/dev/null || echo "⚠️ 无 vmlinux"
           echo "✅ 编译完成"
 
       - name: "📦 打包产物 | Package"
         run: |
           set -e
-          cd kernel_workspace/kernel_platform/common/out
-          echo "--- 产物 ---"
-          ls -lh Image* 2>/dev/null || echo "无 Image"
-          ls -lh vmlinux 2>/dev/null || echo "无 vmlinux"
-          echo "--- 打包 boot.img ---"
-          cd ..
-          if [ -f "common/out/arch/arm64/boot/Image" ]; then
-            cp -f common/out/arch/arm64/boot/Image ./Image
-          elif [ -f "common/out/arch/arm64/boot/Image.gz" ]; then
-            cp -f common/out/arch/arm64/boot/Image.gz ./Image.gz
+          cd kernel_workspace/kernel_platform
+          echo "--- 查找 Image ---"
+          IMAGE=$(find ./common/out/ -name "Image" -type f 2>/dev/null | head -1)
+          if [ -z "$IMAGE" ]; then
+            IMAGE=$(find ./common/out/ -name "Image.gz" -type f 2>/dev/null | head -1)
           fi
-          ls -lh Image* 2>/dev/null || true
+          if [ -z "$IMAGE" ]; then
+            echo "❌ 找不到 Image，编译未产出"
+            echo "--- out 目录内容 ---"
+            ls -1 ./common/out/ 2>/dev/null | head -20
+            exit 1
+          fi
+          echo "✅ 找到: $IMAGE"
+          ls -lh "$IMAGE"
+          cp -f "$IMAGE" ./Image
+          echo "--- vmlinux ---"
+          if [ -f ./common/out/vmlinux ]; then
+            ls -lh ./common/out/vmlinux
+          else
+            echo "⚠️ 无 vmlinux"
+          fi
+          echo "--- .config ---"
+          ls -lh ./common/out/.config 2>/dev/null || echo "⚠️ 无 .config"
+          echo "✅ 打包完成"
 
       - name: "📤 上传产物 | Upload"
         uses: actions/upload-artifact@v4
         with:
           name: PJE110-Nova-KPM-BBG-SUSFS-${{ github.run_number }}
           path: |
-            kernel_workspace/kernel_platform/common/out/arch/arm64/boot/Image*
+            kernel_workspace/kernel_platform/Image
             kernel_workspace/kernel_platform/common/out/vmlinux
             kernel_workspace/kernel_platform/common/out/.config
           retention-days: 7
-          if-no-files-found: warn
+          if-no-files-found: error
