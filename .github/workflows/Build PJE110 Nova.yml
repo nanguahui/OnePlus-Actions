@@ -207,6 +207,16 @@ jobs:
           cp -f arch/arm64/configs/gki_defconfig arch/arm64/configs/gki_defconfig.orig
           echo "📝 部署手机 config 基线..."
           cp -f ../../defconfig-pje110-nova arch/arm64/configs/gki_defconfig
+
+          echo "📝 关闭 MODVERSIONS / 模块签名（兼容原厂 vendor_boot 的模块）"
+          for k in CONFIG_MODVERSIONS CONFIG_ASM_MODVERSIONS CONFIG_MODULE_SIG \
+                   CONFIG_MODULE_SIG_ALL CONFIG_MODULE_SIG_PROTECT CONFIG_MODULE_SCMVERSION; do
+            if grep -qE "^$k=" arch/arm64/configs/gki_defconfig; then
+              sed -i "s|^$k=.*|# $k is not set|" arch/arm64/configs/gki_defconfig
+              echo "  OFF  $k"
+            fi
+          done
+
           echo "--- 关键项确认 ---"
           for k in CONFIG_KSU CONFIG_KPM CONFIG_KSU_SUSFS CONFIG_BBG CONFIG_TCP_CONG_BBR CONFIG_LSM; do
             grep -E "^$k=" arch/arm64/configs/gki_defconfig || echo "MISS $k"
@@ -214,6 +224,10 @@ jobs:
           echo "--- 调试项确认 ---"
           for k in CONFIG_KASAN CONFIG_KASAN_VMALLOC CONFIG_SLUB_DEBUG CONFIG_DEBUG_FS_ALLOW_ALL; do
             grep -E "^# $k is not set" arch/arm64/configs/gki_defconfig || echo "WARN $k 未关闭"
+          done
+          echo "--- 模块校验确认 ---"
+          for k in CONFIG_MODVERSIONS CONFIG_MODULE_SIG; do
+            grep -E "^# $k is not set" arch/arm64/configs/gki_defconfig || echo "WARN $k 仍开启"
           done
           echo "--- OPLUS 私有项数 ---"
           grep -c OPLUS arch/arm64/configs/gki_defconfig
@@ -302,6 +316,16 @@ jobs:
           else
             echo "⚠️ 无 vmlinux"
           fi
+          echo "--- vendor_boot ---"
+          VB=$(find ./common/out/ -name "vendor_boot*.img" -type f 2>/dev/null | head -1)
+          if [ -n "$VB" ]; then
+            echo "✅ 找到: $VB"
+            ls -lh "$VB"
+            cp -f "$VB" ./vendor_boot.img
+          else
+            echo "⚠️ 无 vendor_boot（单刷 boot 可能因模块 CRC 不匹配无法启动）"
+            find ./common/out/ -name "*.img" -type f 2>/dev/null | head -10
+          fi
           echo "--- .config ---"
           ls -lh ./common/out/.config 2>/dev/null || echo "⚠️ 无 .config"
           echo "✅ 打包完成"
@@ -312,6 +336,7 @@ jobs:
           name: PJE110-Nova-KPM-BBG-SUSFS-${{ github.run_number }}
           path: |
             kernel_workspace/kernel_platform/Image
+            kernel_workspace/kernel_platform/vendor_boot.img
             kernel_workspace/kernel_platform/common/out/vmlinux
             kernel_workspace/kernel_platform/common/out/.config
           retention-days: 7
