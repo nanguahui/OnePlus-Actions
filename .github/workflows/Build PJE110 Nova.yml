@@ -97,6 +97,16 @@ jobs:
             ccache zip unzip cpio kmod zstd lz4 libxml2-utils \
             git curl rsync wget
 
+      - name: "📥 安装 Repo 工具 | Install repo"
+        run: |
+          set -e
+          echo "⬇️ 下载 repo 工具..."
+          curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo > ~/repo
+          chmod a+x ~/repo
+          sudo mv ~/repo /usr/local/bin/repo
+          repo --version | head -2 || true
+          echo "✅ repo 工具安装完成"
+
       - name: "📦 同步源码 | repo sync"
         run: |
           set -e
