@@ -127,8 +127,26 @@ jobs:
           set -e
           cd kernel_workspace/kernel_platform
           echo "🛠️ 设置 SukiSU Nova (main 分支)..."
-          # Nova 的 setup.sh 从 shirkneko 私有 git 拉源码
-          curl -LSs "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/main/kernel/setup.sh" | bash
+          # Nova 的 setup.sh 从 shirkneko 私有 git 拉源码，该服务器偶发 502/ECONNRESET
+          # run5 即因此失败（未进入编译），这里加重试
+          for attempt in 1 2 3 4 5; do
+            echo "--- 尝试 $attempt/5 ---"
+            if curl -LSs "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/main/kernel/setup.sh" | bash; then
+              echo "✅ setup.sh 执行成功 (attempt $attempt)"
+              break
+            fi
+            echo "⚠️ attempt $attempt 失败"
+            if [ "$attempt" = "5" ]; then
+              echo "❌ SukiSU Nova setup 连续 5 次失败，上游 git.zako.shirkneko.top:20004 可能不可用"
+              exit 1
+            fi
+            sleep $((attempt * 15))
+            rm -rf KernelSU
+          done
+          if [ ! -d KernelSU ]; then
+            echo "❌ KernelSU 目录不存在"
+            exit 1
+          fi
           echo "--- Nova 版本 ---"
           cd KernelSU
           git log -1 --format='%h %ad %s' --date=short | cut -c1-100
