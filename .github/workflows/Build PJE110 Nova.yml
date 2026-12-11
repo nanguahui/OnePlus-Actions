@@ -208,14 +208,23 @@ jobs:
           echo "📝 部署手机 config 基线..."
           cp -f ../../defconfig-pje110-nova arch/arm64/configs/gki_defconfig
 
-          echo "📝 关闭 MODVERSIONS / 模块签名（兼容原厂 vendor_boot 的模块）"
+          echo "📝 保持 MODVERSIONS / 模块签名与原厂一致（vendor_boot 452 个 .ko 全部带 CRC 表）"
+          echo "   原厂模块 vermagic 尾部 = 'SMP preempt mod_unload modversions aarch64'"
+          echo "   内核侧必须同样带 modversions 标记，否则 same_magic() 比较失败 -> -ENOEXEC"
           for k in CONFIG_MODVERSIONS CONFIG_ASM_MODVERSIONS CONFIG_MODULE_SIG \
                    CONFIG_MODULE_SIG_ALL CONFIG_MODULE_SIG_PROTECT CONFIG_MODULE_SCMVERSION; do
-            if grep -qE "^$k=" arch/arm64/configs/gki_defconfig; then
-              sed -i "s|^$k=.*|# $k is not set|" arch/arm64/configs/gki_defconfig
-              echo "  OFF  $k"
+            if grep -qE "^$k=y" arch/arm64/configs/gki_defconfig; then
+              echo "  ON   $k"
+            else
+              echo "  WARN $k 未开启，vendor_boot 模块可能无法加载"
             fi
           done
+          if grep -qE "^CONFIG_MODULE_SIG_FORCE=y" arch/arm64/configs/gki_defconfig; then
+            echo "  ❌ CONFIG_MODULE_SIG_FORCE=y 会拒绝全部 452 个无签名模块"
+            exit 1
+          else
+            echo "  OK   CONFIG_MODULE_SIG_FORCE 未开启（452 个模块无签名可加载）"
+          fi
 
           echo "--- 关键项确认 ---"
           for k in CONFIG_KSU CONFIG_KPM CONFIG_KSU_SUSFS CONFIG_BBG CONFIG_TCP_CONG_BBR CONFIG_LSM; do
@@ -225,10 +234,11 @@ jobs:
           for k in CONFIG_KASAN CONFIG_KASAN_VMALLOC CONFIG_SLUB_DEBUG CONFIG_DEBUG_FS_ALLOW_ALL; do
             grep -E "^# $k is not set" arch/arm64/configs/gki_defconfig || echo "WARN $k 未关闭"
           done
-          echo "--- 模块校验确认 ---"
-          for k in CONFIG_MODVERSIONS CONFIG_MODULE_SIG; do
-            grep -E "^# $k is not set" arch/arm64/configs/gki_defconfig || echo "WARN $k 仍开启"
+          echo "--- 模块校验确认（必须全部 =y）---"
+          for k in CONFIG_MODVERSIONS CONFIG_ASM_MODVERSIONS CONFIG_MODULE_SIG CONFIG_MODULE_SIG_ALL; do
+            grep -E "^$k=y" arch/arm64/configs/gki_defconfig || { echo "❌ $k 未开启，vendor_boot 模块无法加载"; exit 1; }
           done
+          echo "✅ 模块校验配置与原厂一致"
           echo "--- OPLUS 私有项数 ---"
           grep -c OPLUS arch/arm64/configs/gki_defconfig
           echo "✅ defconfig 部署完成"
@@ -290,6 +300,30 @@ jobs:
           echo "--- 产物确认 ---"
           ls -lh out/arch/arm64/boot/Image* 2>/dev/null || { echo "❌ 无 Image，编译失败"; exit 1; }
           ls -lh out/vmlinux 2>/dev/null || echo "⚠️ 无 vmlinux"
+
+          echo ""
+          echo "🔍 模块 CRC 兼容性校验（决定 vendor_boot 452 个 .ko 能否加载）"
+          echo "   原厂 module_layout CRC = 0x0222DD63"
+          if [ -f out/Module.symvers ]; then
+            ML=$(awk '$2=="module_layout"{print $1}' out/Module.symvers | head -1)
+            echo "   本次编译 module_layout CRC = 0x${ML}"
+            if [ "${ML,,}" = "0222dd63" ]; then
+              echo "   ✅ CRC 与原厂一致，vendor_boot 模块可正常加载"
+            else
+              echo "   ❌ CRC 与原厂不一致（0x${ML} != 0x0222DD63）"
+              echo "   ❌ vendor_boot 的 452 个模块会因 symbol CRC 不匹配全部加载失败 -> 无限重启"
+              echo "   ❌ 说明 SUSFS/KSU/BBG 补丁改动了内核核心结构体，需要调整补丁范围"
+              exit 1
+            fi
+          else
+            echo "   ⚠️ 无 Module.symvers，无法校验 CRC"
+          fi
+
+          echo "🔍 vermagic 校验"
+          if [ -f out/.config ]; then
+            grep -E '^CONFIG_MODVERSIONS=' out/.config || echo "   ❌ CONFIG_MODVERSIONS 未开启"
+            grep -E '^CONFIG_MODULE_SIG_FORCE=' out/.config && echo "   ❌ SIG_FORCE 开启会拒绝无签名模块" || echo "   ✅ SIG_FORCE 未开启"
+          fi
           echo "✅ 编译完成"
 
       - name: "📦 打包产物 | Package"
@@ -339,5 +373,7 @@ jobs:
             kernel_workspace/kernel_platform/vendor_boot.img
             kernel_workspace/kernel_platform/common/out/vmlinux
             kernel_workspace/kernel_platform/common/out/.config
+            kernel_workspace/kernel_platform/common/out/Module.symvers
+            kernel_workspace/kernel_platform/common/out/include/config/kernel.release
           retention-days: 7
           if-no-files-found: error
